@@ -24,13 +24,17 @@ public class RecipeRepository {
     public enum CategoryMatchMode { OR, AND }
 
     private final RecipeDAO recipeDAO;
+    private final com.flauschcode.broccoli.BroccoliDatabase db;
+    private final com.flauschcode.broccoli.category.CategoryDAO categories;
     private final RecipeImageService recipeImageService;
     private final SeasonalCalendarHolder seasonalCalendarHolder;
     private final CategoryRepository categoryRepository;
 
     @Inject
-    RecipeRepository(RecipeDAO recipeDAO, RecipeImageService recipeImageService, SeasonalCalendarHolder seasonalCalendarHolder, CategoryRepository categoryRepository) {
+    RecipeRepository(com.flauschcode.broccoli.BroccoliDatabase db, com.flauschcode.broccoli.category.CategoryDAO categories, RecipeDAO recipeDAO, RecipeImageService recipeImageService, SeasonalCalendarHolder seasonalCalendarHolder, CategoryRepository categoryRepository) {
         this.recipeDAO = recipeDAO;
+        this.db=db;
+        this.categories=categories;
         this.recipeImageService = recipeImageService;
         this.seasonalCalendarHolder = seasonalCalendarHolder;
         this.categoryRepository = categoryRepository;
@@ -92,23 +96,43 @@ public class RecipeRepository {
         return states;
     }
 
-    @Transaction
     public CompletableFuture<Long> insertOrUpdate(Recipe recipe) {
-        return CompletableFuture.supplyAsync(() -> {
-            if (recipe.getRecipeId() == 0) {
-                long recipeId = recipeDAO.insert(recipe.getCoreRecipe());
-                recipe.getCategories().forEach(category -> recipeDAO.insert(new RecipeCategoryAssociation(recipeId, category.getCategoryId())));
-                return recipeId;
+        return CompletableFuture.supplyAsync(() -> db.runInTransaction(() -> saveNow(recipe)));
+    }
+
+    /** Must be called inside a Room transaction together with the sync metadata. */
+    public long saveImported(Recipe recipe) {
+        List<Category> resolved=new ArrayList<>();
+        for (Category category : recipe.getCategories()) {
+            String name=category.getName();
+            if (name==null || name.trim().isEmpty()) continue;
+            Category found=categories.searchByName(name);
+            if (found==null) {
+                categories.insert(new Category(name));
+                found=categories.searchByName(name);
             }
+            if (!resolved.contains(found)) resolved.add(found);
+        }
+        recipe.setCategories(resolved);
+        return saveNow(recipe);
+    }
+
+    private long saveNow(Recipe recipe) {
+        long id=recipe.getRecipeId();
+        if (id==0) id=recipeDAO.insert(recipe.getCoreRecipe());
+        else {
+            if (recipeDAO.byId(id)==null) throw new IllegalStateException("Rezept wurde bereits gelöscht.");
             recipeDAO.update(recipe.getCoreRecipe());
-            recipeDAO.getCategoriesFor(recipe.getRecipeId()).forEach(recipeDAO::delete);
-            recipe.getCategories().forEach(category -> recipeDAO.insert(new RecipeCategoryAssociation(recipe.getRecipeId(), category.getCategoryId())));
-            return recipe.getRecipeId();
-        });
+            recipeDAO.getCategoriesFor(id).forEach(recipeDAO::delete);
+        }
+        for (Category c:recipe.getCategories()) recipeDAO.insert(new RecipeCategoryAssociation(id,c.getCategoryId()));
+        return id;
     }
 
     public CompletableFuture<Void> delete(Recipe recipe) {
-        return CompletableFuture.allOf(recipeImageService.deleteImage(recipe.getImageName()), CompletableFuture.runAsync(() -> recipeDAO.delete(recipe.getCoreRecipe())));
+        return CompletableFuture.runAsync(() -> recipeDAO.delete(recipe.getCoreRecipe()))
+                .thenCompose(v -> recipe.getImageName().isEmpty() ? CompletableFuture.completedFuture(false)
+                        : recipeImageService.deleteImage(recipe.getImageName())).thenApply(ignored -> null);
     }
 
     public CompletableFuture<List<Recipe>> findAll() { return CompletableFuture.supplyAsync(recipeDAO::findAll); }

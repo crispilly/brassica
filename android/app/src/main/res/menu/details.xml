@@ -19,7 +19,7 @@
     <item
         android:id="@+id/action_details_share"
         android:icon="@drawable/ic_menu_share_24dp"
-        android:title="@string/share_action"
+        android:title="@string/share_as_plain_text"
         android:onClick="share"
         app:showAsAction="never" />
     <item

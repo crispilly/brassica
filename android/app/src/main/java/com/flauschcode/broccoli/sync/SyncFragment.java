@@ -110,9 +110,7 @@ public class SyncFragment extends Fragment {
                                             : R.string.sync_preview_ready
                             );
 
-                            for (BrassicaSyncService.SyncItem item : items) {
-                                addItem(item);
-                            }
+                            renderItems();
 
                             syncButton.setEnabled(!items.isEmpty());
                             categoryButton.setEnabled(!items.isEmpty());
@@ -120,61 +118,52 @@ public class SyncFragment extends Fragment {
                 );
     }
 
-    private void addItem(BrassicaSyncService.SyncItem item) {
-        CheckBox checkbox = new CheckBox(requireContext());
-        boxes.add(checkbox);
-
-        checkbox.setChecked(item.selected);
-        checkbox.setText(label(item));
-        checkbox.setPadding(8, 8, 8, 8);
-
-        checkbox.setOnCheckedChangeListener((button, checked) -> {
-            if (item.action == BrassicaSyncService.Action.CONFLICT && checked) {
-                button.setChecked(false);
-
-                new AlertDialog.Builder(requireContext())
-                        .setTitle(item.title)
-                        .setMessage(R.string.sync_conflict_question)
-                        .setNegativeButton(
-                                R.string.sync_server_to_app,
-                                (dialog, which) -> {
-                                    item.action = BrassicaSyncService.Action.DOWNLOAD;
-                                    item.selected = true;
-                                    button.setText(label(item));
-                                    button.setChecked(true);
-                                }
-                        )
-                        .setPositiveButton(
-                                R.string.sync_app_to_server,
-                                (dialog, which) -> {
-                                    item.action = BrassicaSyncService.Action.UPLOAD;
-                                    item.selected = true;
-                                    button.setText(label(item));
-                                    button.setChecked(true);
-                                }
-                        )
-                        .setNeutralButton(android.R.string.cancel, null)
-                        .show();
-            } else {
-                item.selected = checked;
+    private void renderItems() {
+        BrassicaSyncService.sort(items);
+        previewList.removeAllViews();
+        boxes.clear();
+        BrassicaSyncService.Action last=null;
+        for (BrassicaSyncService.SyncItem item:items) {
+            if (last!=item.action) {
+                TextView heading=new TextView(requireContext());
+                heading.setText(switch (item.action) {
+                    case DOWNLOAD -> "Server → App";
+                    case UPLOAD -> "App → Server";
+                    case CONFLICT -> "Konflikte";
+                });
+                heading.setTypeface(null, android.graphics.Typeface.BOLD);
+                heading.setPadding(8,24,8,8);
+                previewList.addView(heading);
+                last=item.action;
             }
-        });
-
-        previewList.addView(checkbox);
-    }
-
-    private String label(BrassicaSyncService.SyncItem item) {
-        String action;
-
-        if (item.action == BrassicaSyncService.Action.UPLOAD) {
-            action = "→ Server";
-        } else if (item.action == BrassicaSyncService.Action.DOWNLOAD) {
-            action = "→ App";
-        } else {
-            action = getString(R.string.sync_conflict_label);
+            CheckBox box=new CheckBox(requireContext());
+            boxes.add(box);
+            String action=switch (item.action) {
+                case DOWNLOAD -> item.remoteDeleted ? "In der App löschen" : item.localRecipe==null ? "Neu anlegen" : "Aktualisieren";
+                case UPLOAD -> item.localDeleted ? "Auf dem Server löschen" : item.remote==null ? "Neu anlegen" : "Aktualisieren";
+                case CONFLICT -> item.remoteDeleted || item.localDeleted ? "Löschung oder Änderung?" : "Version wählen";
+            };
+            box.setText(item.title+" · "+action);
+            box.setChecked(item.selected);
+            box.setOnClickListener(v -> {
+                if (item.action!=BrassicaSyncService.Action.CONFLICT) {
+                    item.selected=box.isChecked();
+                    return;
+                }
+                box.setChecked(false);
+                boolean deletion=item.remoteDeleted || item.localDeleted;
+                String[] choices=deletion ? new String[]{"Löschung übernehmen","Geänderte Fassung behalten","Später entscheiden"}
+                        : new String[]{"Server → App","App → Server","Später entscheiden"};
+                new AlertDialog.Builder(requireContext()).setTitle(item.title).setItems(choices,(dialog,which)->{
+                    if (which==2) return;
+                    boolean download=item.localDeleted ? which==1 : which==0;
+                    item.action=download ? BrassicaSyncService.Action.DOWNLOAD : BrassicaSyncService.Action.UPLOAD;
+                    item.selected=true;
+                    renderItems();
+                }).show();
+            });
+            previewList.addView(box);
         }
-
-        return (item.title == null ? "" : item.title) + "   [" + action + "]";
     }
 
     private void selectByCategory() {

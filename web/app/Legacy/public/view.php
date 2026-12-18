@@ -417,6 +417,7 @@ $currentParams      = $_GET;
         			});
         	}
         </script>
-        <script src="/assets/js/view.js"></script>
+        <script src="/assets/js/shared-import.js"></script>
+<script src="/assets/js/view.js"></script>
     </body>
 </html>

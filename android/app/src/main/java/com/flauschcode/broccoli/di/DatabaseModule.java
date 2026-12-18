@@ -21,8 +21,16 @@ public class DatabaseModule {
     private static final String DB_NAME = "broccoli";
 
     public DatabaseModule(Application application) {
-        database = Room.databaseBuilder(application, BroccoliDatabase.class, DB_NAME)
-                .build();
+        database = build(application,DB_NAME).build();
+    }
+
+    public static androidx.room.RoomDatabase.Builder<BroccoliDatabase> build(Application app, String name) {
+        return Room.databaseBuilder(app, BroccoliDatabase.class, name)
+                .addCallback(new androidx.room.RoomDatabase.Callback() {
+                    @Override public void onOpen(androidx.sqlite.db.SupportSQLiteDatabase db) {
+                        com.flauschcode.broccoli.sync.SyncStore.install(db);
+                    }
+                });
     }
 
     @Provides

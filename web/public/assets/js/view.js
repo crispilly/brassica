@@ -35,6 +35,9 @@ function renderRecipe(r) {
 	const fallbackTitle = vmsg('title_fallback', 'Rezept');
 	const title = r.title || fallbackTitle;
 	document.getElementById('view-title').textContent = title;
+		const identity = document.createElement('small');
+    identity.textContent = r.identity;
+    document.getElementById('view-title').after(identity);
 
 	// Bild
 	const imgBox = document.getElementById('view-image');
@@ -178,19 +181,12 @@ function downloadBroccoli() {
 
 async function importRecipeToMe(id) {
 	try {
-		const res = await fetch(`${API_BASE}/recipe_clone_to_me.php`, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				'Accept': 'application/json',
-			},
-			body: JSON.stringify({
+		const res = await importSharedRecipes(API_BASE + "/recipe_clone_to_me.php", {
 				id,
 				share_token: typeof SHARE_TOKEN === 'string' ? SHARE_TOKEN : '',
 				collection_token: typeof COLLECTION_TOKEN === 'string' ? COLLECTION_TOKEN : ''
-			})
-		});
-
+			});
+		if (!res) return;
 		if (res.status === 401) {
 			alert(vmsg('login_required_import', 'Bitte melde Dich an, um das Rezept zu übernehmen.'));
 			return;

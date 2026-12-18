@@ -25,6 +25,7 @@ final class Database
         self::$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         self::$pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
         self::$pdo->exec('PRAGMA foreign_keys = ON');
+        \Brassica\Sync\RecipeState::install(self::$pdo);
         return self::$pdo;
     }
 }

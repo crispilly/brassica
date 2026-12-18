@@ -320,6 +320,7 @@ function iomsg(key, fallback) {
 	return fallback;
 }
 </script>
+<script src="/assets/js/shared-import.js"></script>
 <script src="/assets/js/index_open.js"></script>
 
 	</body>

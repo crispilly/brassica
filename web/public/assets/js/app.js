@@ -286,6 +286,9 @@ function renderRecipes(data) {
 		}
 
 		body.appendChild(titleEl);
+		const identity = document.createElement('small');
+        identity.textContent = item.identity;
+        body.appendChild(identity);
 		body.appendChild(catEl);
 
 		card.appendChild(selectWrapper);

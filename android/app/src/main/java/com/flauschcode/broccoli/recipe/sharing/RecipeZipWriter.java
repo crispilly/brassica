@@ -1,8 +1,6 @@
 package com.flauschcode.broccoli.recipe.sharing;
 
-import android.util.Log;
 
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flauschcode.broccoli.FileUtils;
 
@@ -38,46 +36,35 @@ public class RecipeZipWriter {
         }
 
         public void to(ZipOutputStream zos) throws IOException {
-            sanitizeImage();
-            writeRecipe(zos);
-            writeRecipeImage(zos);
-        }
-
-        private void writeRecipe(ZipOutputStream zos) throws IOException {
-            ZipEntry recipeEntry = new ZipEntry(getEntryNameFor(recipe));
-            zos.putNextEntry(recipeEntry);
-
-            ObjectMapper objectMapper = new ObjectMapper();
-            objectMapper.configure(JsonGenerator.Feature.AUTO_CLOSE_TARGET, false);
-            objectMapper.writeValue(zos, recipe);
-
+            String imageName=recipe.getImageName();
+            File image=imageName==null || imageName.isEmpty() ? null : recipeImageService.findImage(imageName);
+            if (image!=null && !image.isFile()) throw new IOException("Bild fehlt: "+imageName);
+            String entry=image==null ? "" : "image.jpg";
+            String title=recipe.getTitle().replaceAll("[^a-zA-Z0-9.\\-]", "_");
+            zos.putNextEntry(new ZipEntry(title+".json"));
+            ObjectMapper mapper=new ObjectMapper();
+            com.fasterxml.jackson.databind.node.ObjectNode data=mapper.valueToTree(recipe);
+            data.retain("title","description","directions","ingredients","notes","nutritionalValues",
+                    "preparationTime","servings","source","favorite","categories");
+            data.put("imageName",entry);
+            zos.write(mapper.writeValueAsBytes(data));
             zos.closeEntry();
-        }
-
-        private String getEntryNameFor(Recipe recipe) {
-            return recipe.getTitle().replaceAll("[^a-zA-Z0-9\\.\\-]", "_") + ".json";
-        }
-
-        private void writeRecipeImage(ZipOutputStream zos) throws IOException {
-            if (recipe.getImageName().length() > 0) {
-                ZipEntry imageEntry = new ZipEntry(recipe.getImageName());
-                zos.putNextEntry(imageEntry);
-                File imageFile = recipeImageService.findImage(recipe.getImageName());
-                FileUtils.copy(imageFile, zos);
-                zos.closeEntry();
+            if (image==null) return;
+            zos.putNextEntry(new ZipEntry(entry));
+            boolean jpeg;
+            try (java.io.InputStream in=new java.io.FileInputStream(image)) {
+                jpeg=in.read()==255 && in.read()==216;
             }
-        }
-
-        /**
-         * Could not find a better way to avoid problems like https://github.com/flauschtrud/broccoli/issues/119.
-         * It would be nice to be able to remove a broken recipe from the zip after an exception occurs,
-         * but this is not possible with old school Java zipping. And stupid Android does not support JAVA NIO zip file system.
-         */
-        private void sanitizeImage() {
-            if (recipe.getImageName().length() > 0 && !recipeImageService.findImage(recipe.getImageName()).exists()) {
-                Log.w(getClass().getName(), "The image file \"" + recipe.getImageName() + "\" for recipe \"" + recipe.getTitle() + "\" does not exist.");
-                recipe.setImageName("");
+            if (jpeg) FileUtils.copy(image,zos);
+            else {
+                android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeFile(image.getAbsolutePath());
+                if (bitmap==null) throw new IOException("Bild konnte nicht geladen werden.");
+                try {
+                    if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,95,zos))
+                        throw new IOException("JPEG-Export fehlgeschlagen.");
+                } finally { bitmap.recycle(); }
             }
+            zos.closeEntry();
         }
     }
 }

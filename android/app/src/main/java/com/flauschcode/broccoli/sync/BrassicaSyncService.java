@@ -11,6 +11,8 @@ import android.content.SharedPreferences;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flauschcode.broccoli.FileUtils;
+import com.flauschcode.broccoli.BroccoliDatabase;
+import com.flauschcode.broccoli.recipe.RecipeDAO;
 import com.flauschcode.broccoli.category.Category;
 import com.flauschcode.broccoli.category.CategoryRepository;
 import com.flauschcode.broccoli.recipe.Recipe;
@@ -44,7 +46,7 @@ import javax.inject.Singleton;
 
 @Singleton
 public class BrassicaSyncService {
-    public enum Action { UPLOAD, DOWNLOAD, CONFLICT }
+    public enum Action { DOWNLOAD, UPLOAD, CONFLICT }
 
     public interface ProgressListener {
         void onProgress(int completed, int total, String title);
@@ -58,10 +60,16 @@ public class BrassicaSyncService {
         public List<String> categories = new ArrayList<>();
         public Action action;
         public Recipe localRecipe;
-        public boolean selected;
+        public boolean selected, localDeleted, remoteDeleted;
+        public long revision;
+        String scope;
+        SyncStore.Link link;
+        Map<String,Object> remote;
     }
 
-    private final Application application;
+    private final SyncStore store;
+    private final RecipeDAO dao;
+    private final BroccoliDatabase room;
     private final RecipeRepository recipeRepository;
     private final CategoryRepository categoryRepository;
     private final RecipeImageService imageService;
@@ -70,12 +78,12 @@ public class BrassicaSyncService {
 
     @Inject
     public BrassicaSyncService(
-            Application application,
+            Application application, SyncStore store, RecipeDAO dao, BroccoliDatabase room,
             RecipeRepository recipeRepository,
             CategoryRepository categoryRepository,
             RecipeImageService imageService
     ) {
-        this.application = application;
+        this.store=store; this.dao=dao; this.room=room;
         this.recipeRepository = recipeRepository;
         this.categoryRepository = categoryRepository;
         this.imageService = imageService;
@@ -110,410 +118,237 @@ public class BrassicaSyncService {
         return tokenFor(server, user) != null;
     }
 
+    private Map<String,Object> request(String method,String path,String token,Map<String,Object> body) throws IOException {
+        try {
+            return mapper.readValue(requestJson(method,getServer()+path,"Bearer "+token,
+                    body == null ? null : mapper.writeValueAsBytes(body)),new TypeReference<Map<String,Object>>(){});
+        } catch (IOException e) {
+            if (isUnauthorized(e)) clearToken(getServer(),getUser());
+            throw e;
+        }
+    }
+
     public CompletableFuture<String> shareWebLink(Recipe recipe) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                String server = getServer();
-                String user = getUser();
-
-                if (server == null || server.trim().isEmpty() || user == null || user.trim().isEmpty()) {
-                    throw new IOException("Bitte zuerst die Brassica-Synchronisierung einrichten.");
+                String token = tokenFor(getServer(),getUser());
+                if (token==null) throw new IOException("Bitte zuerst synchronisieren.");
+                SyncStore.Link link = store.ensure(recipe.getRecipeId());
+                String hash = syncHash(recipe);
+                Map<String,Object> check = new LinkedHashMap<>();
+                check.put("uuid",link.uuid);
+                check.put("baseHash",link.base);
+                check.put("localHash",hash);
+                check.put("sourceVersion",link.sourceVersion);
+                check.put("baseRevision",link.revision);
+                String path="/api/v1/share/recipe";
+                Map<String,Object> answer=request("POST",path,token,check);
+                if (Boolean.TRUE.equals(answer.get("upload"))) {
+                    if (SyncStore.number(answer.get("revision"))!=link.revision) throw changed();
+                    Map<String,Object> body=new LinkedHashMap<>();
+                    body.put("recipe",uploadPayload(recipe,link,hash,link.base,link.revision,answer,false));
+                    answer=request("POST",path,token,body);
                 }
-
-                String token = tokenFor(server, user);
-                if (token == null || token.isEmpty()) {
-                    throw new IOException("Bitte zuerst einmal synchronisieren, damit der Geräte-Key eingerichtet wird.");
-                }
-
-                String uuid = uuidFor(recipe.getRecipeId());
-                String localHash = syncHash(recipe);
-
-                SyncItem item = new SyncItem();
-                item.uuid = uuid;
-                item.title = recipe.getTitle();
-                item.localRecipe = recipe;
-                item.localHash = localHash;
-                item.categories = categoryNames(recipe);
-
-                Map<String, Object> body = new LinkedHashMap<>();
-                body.put("recipe", uploadPayload(item));
-
-                String base = baseHash(uuid);
-                if (base != null && !base.isEmpty()) {
-                    body.put("baseHash", base);
-                }
-
-                byte[] response;
-                try {
-                    response = requestJson(
-                            "POST",
-                            normalizeServer(server) + "/api/v1/share/recipe",
-                            "Bearer " + token,
-                            mapper.writeValueAsBytes(body)
-                    );
-                } catch (IOException e) {
-                    if (isUnauthorized(e)) {
-                        clearToken(server, user);
-                        throw new IOException("Der Sync-Key ist ungültig oder wurde widerrufen. Bitte zuerst erneut synchronisieren.");
-                    }
-                    throw e;
-                }
-
-                Map<String, Object> root = mapper.readValue(
-                        response,
-                        new TypeReference<Map<String, Object>>() {}
-                );
-
-                String serverHash = nullableString(root.get("syncHash"));
-                if (serverHash == null || !localHash.equals(serverHash)) {
-                    throw new IOException("Der Webserver hat nach der Freigabe einen abweichenden Rezeptstand gemeldet.");
-                }
-
-                String shareUrl = nullableString(root.get("url"));
-                if (shareUrl == null || shareUrl.isEmpty()) {
-                    throw new IOException("Der Webserver hat keinen Freigabe-Link geliefert.");
-                }
-
-                saveBaseHash(uuid, serverHash);
-
-                if (!shareUrl.matches("^https?://.*")) {
-                    if (!shareUrl.startsWith("/")) {
-                        shareUrl = "/" + shareUrl;
-                    }
-                    shareUrl = normalizeServer(server) + shareUrl;
-                }
-
-                return shareUrl;
-            } catch (Exception e) {
-                throw new CompletionException(e);
-            }
+                if (!hash.equals(answer.get("syncHash")) || answer.get("url")==null) throw changed();
+                store.remember(recipe.getRecipeId(),answer);
+                return getServer()+answer.get("url");
+            } catch (Exception e) { throw new CompletionException(e); }
         });
     }
 
-    public CompletableFuture<List<SyncItem>> preview(String server, String user, String password) {
+    private static IOException changed() {
+        return new IOException("Der Rezeptstand hat sich geändert. Bitte die Sync-Vorschau neu laden.");
+    }
+
+    public static void sort(List<SyncItem> items) {
+        items.sort(Comparator.comparingInt((SyncItem i) -> i.action.ordinal())
+                .thenComparing(i -> i.title == null ? "" : i.title,String.CASE_INSENSITIVE_ORDER));
+    }
+
+    @SuppressWarnings("unchecked")
+    public CompletableFuture<List<SyncItem>> preview(String server,String user,String password) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                saveSettings(server, user);
-                String token = ensureToken(server, user, password);
-                Map<String, RemoteItem> remote;
-
-                try {
-                    remote = loadRemoteManifest(server, token);
-                } catch (IOException e) {
-                    if (isUnauthorized(e)) {
-                        clearToken(server, user);
-                        throw new IOException("Der Sync-Key ist ungültig oder wurde widerrufen. Bitte Passwort einmalig neu eingeben.");
-                    }
-                    throw e;
-                }
-
-                List<Recipe> localRecipes = recipeRepository.findAll().get();
-                Map<String, SyncItem> result = new LinkedHashMap<>();
-
-                for (Recipe recipe : localRecipes) {
-                    String localHash = syncHash(recipe);
-                    String uuid = prefs.getString("sync-uuid-" + recipe.getRecipeId(), null);
-
-                    if (uuid == null) {
-                        RemoteItem exact = null;
-                        for (RemoteItem candidate : remote.values()) {
-                            if (localHash.equals(candidate.syncHash)) {
-                                exact = candidate;
+                saveSettings(server,user);
+                String token=ensureToken(server,user,password);
+                Map<String,Object> response=request("GET","/api/v1/sync/manifest",token,null);
+                if (SyncStore.number(response.get("version"))!=4)
+                    throw new IOException("Bitte zuerst die passende Brassica-Webversion installieren.");
+                Map<String,Map<String,Object>> remote=new LinkedHashMap<>();
+                for (Map<String,Object> data : (List<Map<String,Object>>)response.get("items"))
+                    remote.put((String)data.get("uuid"),data);
+                List<SyncItem> result=new ArrayList<>();
+                List<Recipe> recipes=recipeRepository.findAll().get();
+                for (Recipe recipe:recipes) {
+                    long id=recipe.getRecipeId();
+                    SyncStore.Link link=store.link(id);
+                    String hash=syncHash(recipe);
+                    // A concurrent import may already have reached the same account on another device.
+                    if (link.base==null && link.origin!=null) {
+                        for (Map<String,Object> other:remote.values()) {
+                            if (!Boolean.TRUE.equals(other.get("deleted")) && link.origin.equals(other.get("origin")) &&
+                                    link.sourceVersion==SyncStore.number(other.get("sourceVersion"))) {
+                                link.uuid=(String)other.get("uuid");
                                 break;
                             }
                         }
-
-                        if (exact != null) {
-                            uuid = exact.uuid;
-                            prefs.edit()
-                                    .putString("sync-uuid-" + recipe.getRecipeId(), uuid)
-                                    .apply();
-                            saveBaseHash(uuid, localHash);
-                        } else {
-                            uuid = uuidFor(recipe.getRecipeId());
-                        }
                     }
-
-                    SyncItem item = new SyncItem();
-                    item.uuid = uuid;
-                    item.title = recipe.getTitle();
-                    item.localRecipe = recipe;
-                    item.localHash = localHash;
-                    item.categories = categoryNames(recipe);
-                    item.selected = true;
-
-                    RemoteItem remoteItem = remote.remove(uuid);
-
-                    if (remoteItem == null) {
-                        item.action = Action.UPLOAD;
-                    } else {
-                        item.remoteHash = remoteItem.syncHash;
-                        item.categories = merge(item.categories, remoteItem.categories);
-
-                        if (item.localHash.equals(item.remoteHash)) {
-                            saveBaseHash(uuid, item.localHash);
-                            continue;
-                        }
-
-                        String baseHash = baseHash(uuid);
-
-                        if (baseHash != null && item.localHash.equals(baseHash) && !item.remoteHash.equals(baseHash)) {
-                            item.action = Action.DOWNLOAD;
-                        } else if (baseHash != null && item.remoteHash.equals(baseHash) && !item.localHash.equals(baseHash)) {
-                            item.action = Action.UPLOAD;
-                        } else {
-                            item.action = Action.CONFLICT;
-                            item.selected = false;
-                        }
-                    }
-
-                    result.put(uuid, item);
+                    if (link.uuid==null) link=store.ensure(id);
+                    SyncItem i=item(link,recipe,remote.remove(link.uuid));
+                    i.localHash=hash;
+                    if (i.remoteDeleted) {
+                        i.action=hash.equals(link.base) && link.sourceVersion==link.baseSource ? Action.DOWNLOAD : Action.CONFLICT;
+                    } else if (i.remote==null) {
+                        if (link.base!=null) throw new IOException("Serverstand fehlt. Bitte Server und Konto prüfen.");
+                        i.action=Action.UPLOAD;
+                    } else if (hash.equals(i.remoteHash) && link.sourceVersion==SyncStore.number(i.remote.get("sourceVersion"))) {
+                        store.remember(id,i.remote);
+                        continue;
+                    } else if (hash.equals(link.base) && link.sourceVersion==link.baseSource) {
+                        i.action=Action.DOWNLOAD;
+                    } else if (i.remoteHash.equals(link.base) && link.revision==i.revision) {
+                        i.action=Action.UPLOAD;
+                    } else i.action=Action.CONFLICT;
+                    result.add(i);
                 }
-
-                for (RemoteItem remoteItem : remote.values()) {
-                    SyncItem item = new SyncItem();
-                    item.uuid = remoteItem.uuid;
-                    item.title = remoteItem.title;
-                    item.remoteHash = remoteItem.syncHash;
-                    item.categories = remoteItem.categories;
-                    item.action = Action.DOWNLOAD;
-                    item.selected = true;
-                    result.put(item.uuid, item);
+                for (SyncStore.Link link:store.deleted()) {
+                    SyncItem i=item(link,null,remote.remove(link.uuid));
+                    if (i.remoteDeleted) { store.forget(link.uuid); continue; }
+                    if (i.remote==null) continue;
+                    i.action=i.remoteHash.equals(link.base) && link.revision==i.revision ? Action.UPLOAD : Action.CONFLICT;
+                    result.add(i);
                 }
-
-                List<SyncItem> out = new ArrayList<>(result.values());
-                out.sort(Comparator.comparing(
-                        i -> i.title == null ? "" : i.title,
-                        String.CASE_INSENSITIVE_ORDER
-                ));
-                return out;
-            } catch (Exception e) {
-                throw new CompletionException(e);
-            }
+                for (Map<String,Object> other:remote.values()) {
+                    if (Boolean.TRUE.equals(other.get("deleted"))) continue;
+                    SyncItem i=item(null,null,other);
+                    i.action=Action.DOWNLOAD;
+                    result.add(i);
+                }
+                for (SyncItem i:result) i.selected=i.action!=Action.CONFLICT;
+                sort(result);
+                return result;
+            } catch (Exception e) { throw new CompletionException(e); }
         });
     }
 
-    public CompletableFuture<Integer> sync(
-            String server,
-            String user,
-            String password,
-            List<SyncItem> items,
-            ProgressListener progressListener
-    ) {
+    @SuppressWarnings("unchecked")
+    private SyncItem item(SyncStore.Link link,Recipe local,Map<String,Object> remote) {
+        SyncItem i=new SyncItem();
+        i.scope=store.scope();
+        i.link=link;
+        i.localRecipe=local;
+        i.remote=remote;
+        i.localDeleted=link!=null && link.deleted;
+        i.uuid=link==null ? (String)remote.get("uuid") : link.uuid;
+        i.title=local!=null ? local.getTitle() : link==null ? "" : link.title;
+        if (local!=null) i.categories=categoryNames(local);
+        if (remote!=null) {
+            i.remoteDeleted=Boolean.TRUE.equals(remote.get("deleted"));
+            i.remoteHash=(String)remote.get("syncHash");
+            i.revision=SyncStore.number(remote.get("revision"));
+            if (local==null && !i.remoteDeleted) i.title=(String)remote.get("title");
+            if (!i.remoteDeleted) i.categories=merge(i.categories,(List<String>)remote.get("categories"));
+        }
+        return i;
+    }
+
+    @SuppressWarnings("unchecked")
+    public CompletableFuture<Integer> sync(String server,String user,String password,List<SyncItem> items,ProgressListener progress) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                saveSettings(server, user);
-                String token = ensureToken(server, user, password);
-
-                List<SyncItem> selected = new ArrayList<>();
-                for (SyncItem item : items) {
-                    if (item.selected && item.action != Action.CONFLICT) {
-                        selected.add(item);
+                if (!getServer().equals(normalizeServer(server)) || !getUser().equals(user.trim())) throw changed();
+                String token=ensureToken(server,user,password);
+                List<SyncItem> selected=new ArrayList<>();
+                for (SyncItem i:items) if (i.selected && i.action!=Action.CONFLICT) selected.add(i);
+                int done=0;
+                for (SyncItem i:selected) {
+                    if (!store.scope().equals(i.scope)) throw changed();
+                    if (i.localRecipe!=null) {
+                        Recipe current=dao.byId(i.link.id);
+                        if (current==null || !syncHash(current).equals(i.localHash)) throw changed();
                     }
+                    if (i.action==Action.UPLOAD) {
+                        Map<String,Object> payload;
+                        if (i.localDeleted) {
+                            if (!store.link(i.link.id).deleted) throw changed();
+                            payload=new LinkedHashMap<>();
+                            payload.put("uuid",i.uuid);
+                            payload.put("delete",true);
+                            payload.put("baseHash",i.remoteHash);
+                            payload.put("baseRevision",i.revision);
+                        } else payload=uploadPayload(i.localRecipe,i.link,i.localHash,i.remoteHash,i.revision,i.remote,i.remoteDeleted);
+                        Map<String,Object> body=new LinkedHashMap<>();
+                        body.put("recipes",java.util.Collections.singletonList(payload));
+                        Map<String,Object> result=request("POST","/api/v1/sync/apply",token,body);
+                        Map<String,Object> saved=((List<Map<String,Object>>)result.get("results")).get(0);
+                        if (!i.uuid.equals(saved.get("uuid"))) throw changed();
+                        if (i.localDeleted && Boolean.TRUE.equals(saved.get("deleted"))) store.forget(i.uuid);
+                        else if (i.localHash!=null && i.localHash.equals(saved.get("syncHash"))) store.remember(i.link.id,saved);
+                        else throw changed();
+                    } else download(token,i);
+                    done++;
+                    if (progress!=null) progress.onProgress(done,selected.size(),i.title);
                 }
-
-                int total = selected.size();
-                int completed = 0;
-
-                if (progressListener != null) {
-                    progressListener.onProgress(0, total, "");
-                }
-
-                for (SyncItem item : selected) {
-                    if (item.action == Action.UPLOAD) {
-                        String serverHash = uploadRecipe(server, token, item);
-                        if (item.localHash != null && !item.localHash.equals(serverHash)) {
-                            throw new IOException("Hash-Prüfung nach Upload fehlgeschlagen: " + safeTitle(item.title));
-                        }
-                        saveBaseHash(item.uuid, serverHash);
-                    } else if (item.action == Action.DOWNLOAD) {
-                        String localHash = downloadRecipe(server, token, item);
-                        if (item.remoteHash != null && !item.remoteHash.equals(localHash)) {
-                            throw new IOException("Hash-Prüfung nach Download fehlgeschlagen: " + safeTitle(item.title));
-                        }
-                        saveBaseHash(item.uuid, localHash);
-                    }
-
-                    completed++;
-                    if (progressListener != null) {
-                        progressListener.onProgress(completed, total, safeTitle(item.title));
-                    }
-                }
-
-                return completed;
-            } catch (Exception e) {
-                throw new CompletionException(e);
-            }
+                return done;
+            } catch(Exception e) { throw new CompletionException(e); }
         });
     }
 
-    public CompletableFuture<Integer> sync(
-            String server,
-            String user,
-            String password,
-            List<SyncItem> items
-    ) {
-        return sync(server, user, password, items, null);
-    }
-
-    private String uploadRecipe(String server, String token, SyncItem item) throws Exception {
-        Map<String, Object> body = new LinkedHashMap<>();
-        List<Map<String, Object>> recipes = new ArrayList<>();
-        recipes.add(uploadPayload(item));
-        body.put("recipes", recipes);
-
-        byte[] response = requestJson(
-                "POST",
-                normalizeServer(server) + "/api/v1/sync/apply",
-                "Bearer " + token,
-                mapper.writeValueAsBytes(body)
-        );
-
-        Map<String, Object> root = mapper.readValue(
-                response,
-                new TypeReference<Map<String, Object>>() {}
-        );
-
-        Object hashesObject = root.get("hashes");
-        if (hashesObject instanceof Map<?, ?> hashes) {
-            Object value = hashes.get(item.uuid);
-            if (value != null) {
-                return String.valueOf(value);
-            }
+    private Map<String,Object> uploadPayload(Recipe recipe,SyncStore.Link l,String hash,String base,long revision,
+                                             Map<String,Object> remote,boolean restore) throws Exception {
+        Map<String,Object> item=new LinkedHashMap<>();
+        item.put("uuid",l.uuid);
+        item.put("baseHash",base);
+        item.put("baseRevision",revision);
+        item.put("localHash",hash);
+        item.put("data",dataFor(recipe));
+        l.addOrigin(item);
+        if (restore) item.put("restore",true);
+        String image=imageHash(recipe);
+        if (image==null) item.put("removeImage",true);
+        else if (remote==null || !image.equals(remote.get("imageHash"))) {
+            File f=imageService.findImage(recipe.getImageName());
+            item.put("imageName",recipe.getImageName());
+            item.put("imageBase64",Base64.encodeToString(java.nio.file.Files.readAllBytes(f.toPath()),Base64.NO_WRAP));
         }
-
-        return syncHash(item.localRecipe);
-    }
-
-    private Map<String, Object> uploadPayload(SyncItem item) throws Exception {
-        Recipe recipe = item.localRecipe;
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("uuid", item.uuid);
-        payload.put("data", dataFor(recipe));
-
-        if (recipe.getImageName() != null && !recipe.getImageName().isEmpty()) {
-            File file = imageService.findImage(recipe.getImageName());
-            if (file.exists()) {
-                payload.put("imageName", recipe.getImageName());
-                payload.put(
-                        "imageBase64",
-                        Base64.encodeToString(
-                                java.nio.file.Files.readAllBytes(file.toPath()),
-                                Base64.NO_WRAP
-                        )
-                );
-            }
-        }
-
-        return payload;
+        return item;
     }
 
     @SuppressWarnings("unchecked")
-    private String downloadRecipe(String server, String token, SyncItem item) throws Exception {
-        String uuid = item.uuid;
-        Map<String, Object> payload = mapper.readValue(
-                requestJson(
-                        "GET",
-                        normalizeServer(server) + "/api/v1/sync/recipes/" + URLEncoder.encode(uuid, "UTF-8"),
-                        "Bearer " + token,
-                        null
-                ),
-                new TypeReference<Map<String, Object>>() {}
-        );
-
-        Object dataObject = payload.get("data");
-        if (!(dataObject instanceof Map<?, ?> rawData)) {
-            throw new IOException("Ungültige Rezeptdaten vom Server: " + safeTitle(item.title));
+    private void download(String token,SyncItem i) throws Exception {
+        String existing=i.localRecipe==null ? null : imageHash(i.localRecipe);
+        String path="/api/v1/sync/recipes/"+URLEncoder.encode(i.uuid,"UTF-8");
+        Map<String,Object> payload=request("GET",path+(existing==null?"":"?imageHash="+existing),token,null);
+        if (!i.remoteHash.equals(payload.get("syncHash")) || i.revision!=SyncStore.number(payload.get("revision"))) throw changed();
+        if (i.remoteDeleted) {
+            if (!Boolean.TRUE.equals(payload.get("deleted"))) throw changed();
+            room.runInTransaction(() -> {
+                store.forget(i.uuid);
+                dao.delete(i.localRecipe.getCoreRecipe());
+            });
+            if (existing!=null) imageService.deleteImage(i.localRecipe.getImageName());
+            return;
         }
-
-        @SuppressWarnings("unchecked")
-        Map<String, Object> dataMap = (Map<String, Object>)rawData;
-
-        // Vor dem lokalen Speichern prüfen. So kann eine fehlerhafte
-        // Übertragung nicht erst NACH einem bereits erfolgten Import
-        // den kompletten Sync abbrechen.
-        String payloadHash = contentHashFromData(dataMap);
-        if (item.remoteHash != null && !item.remoteHash.equals(payloadHash)) {
-            throw new IOException("Hash-Prüfung vor Download fehlgeschlagen: " + safeTitle(item.title));
+        Map<String,Object> data=(Map<String,Object>)payload.get("data");
+        String image=(String)payload.get("imageHash");
+        if (!combinedHash(contentHashFromData(data),image).equals(i.remoteHash)) throw changed();
+        Recipe recipe=mapper.convertValue(data,Recipe.class);
+        recipe.setRecipeId(i.localRecipe==null ? 0 : i.link.id);
+        recipe.setImageName("");
+        if (image!=null && image.equals(existing)) recipe.setImageName(i.localRecipe.getImageName());
+        else if (image!=null) {
+            byte[] raw=Base64.decode((String)payload.get("imageBase64"),Base64.DEFAULT);
+            if (!sha256(raw).equals(image)) throw changed();
+            File f=imageService.createTemporaryImageFileInCache((String)payload.get("imageName"));
+            java.nio.file.Files.write(f.toPath(),raw);
+            recipe.setImageName(f.getName());
+            imageService.moveImage(f.getName()).get();
         }
-
-        Recipe recipe = mapper.convertValue(dataMap, Recipe.class);
-        recipe.setRecipeId(item.localRecipe == null ? 0 : item.localRecipe.getRecipeId());
-
-        List<Category> requested = recipe.getCategories() == null
-                ? new ArrayList<>()
-                : recipe.getCategories();
-
-        for (Category category : categoryRepository.retainNonExisting(requested).get()) {
-            categoryRepository.insertOrUpdate(category).get();
-        }
-        recipe.setCategories(categoryRepository.retainExisting(requested).get());
-
-        String imageBase64 = (String)payload.get("imageBase64");
-        if (imageBase64 != null && !imageBase64.isEmpty()) {
-            byte[] raw = Base64.decode(imageBase64, Base64.DEFAULT);
-            File temp = imageService.createTemporaryImageFileInCache();
-            try (OutputStream out = new java.io.FileOutputStream(temp)) {
-                out.write(raw);
-            }
-            recipe.setImageName(temp.getName());
-        } else {
-            recipe.setImageName("");
-        }
-
-        long id = recipeRepository.insertOrUpdate(recipe).get();
-        prefs.edit().putString("sync-uuid-" + id, uuid).apply();
-
-        if (!recipe.getImageName().isEmpty()) {
-            imageService.moveImage(recipe.getImageName()).get();
-        }
-
-        return payloadHash;
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, RemoteItem> loadRemoteManifest(String server, String token) throws Exception {
-        byte[] bytes = requestJson(
-                "GET",
-                normalizeServer(server) + "/api/v1/sync/manifest",
-                "Bearer " + token,
-                null
-        );
-
-        Map<String, Object> root = mapper.readValue(
-                bytes,
-                new TypeReference<Map<String, Object>>() {}
-        );
-
-        Map<String, RemoteItem> out = new HashMap<>();
-        Object items = root.get("items");
-
-        if (items instanceof List<?> list) {
-            for (Object obj : list) {
-                Map<String, Object> map = (Map<String, Object>)obj;
-                RemoteItem remote = new RemoteItem();
-                remote.uuid = String.valueOf(map.get("uuid"));
-                remote.title = String.valueOf(map.get("title"));
-                remote.contentHash = nullableString(map.get("contentHash"));
-                remote.imageHash = nullableString(map.get("imageHash"));
-                remote.syncHash = nullableString(map.get("syncHash"));
-
-                if (remote.syncHash == null || remote.syncHash.isEmpty()) {
-                    remote.syncHash = combinedHash(remote.contentHash, remote.imageHash);
-                }
-
-                Object cats = map.get("categories");
-                if (cats instanceof List<?> categoryList) {
-                    for (Object category : categoryList) {
-                        remote.categories.add(String.valueOf(category));
-                    }
-                }
-
-                out.put(remote.uuid, remote);
-            }
-        }
-
-        return out;
+        room.runInTransaction(() -> {
+            long id=recipeRepository.saveImported(recipe);
+            store.remember(id,payload);
+        });
+        if (existing!=null && !existing.equals(image)) imageService.deleteImage(i.localRecipe.getImageName());
     }
 
     private String ensureToken(String server, String user, String password) throws Exception {
@@ -667,29 +502,6 @@ public class BrassicaSyncService {
         return server;
     }
 
-    private String uuidFor(long recipeId) {
-        String key = "sync-uuid-" + recipeId;
-        String uuid = prefs.getString(key, null);
-
-        if (uuid == null) {
-            uuid = UUID.randomUUID().toString();
-            prefs.edit().putString(key, uuid).apply();
-        }
-
-        return uuid;
-    }
-
-    private String baseHash(String uuid) {
-        return prefs.getString("sync-base-" + uuid, null);
-    }
-
-    private void saveBaseHash(String uuid, String hash) {
-        if (uuid == null || hash == null || hash.isEmpty()) {
-            return;
-        }
-        prefs.edit().putString("sync-base-" + uuid, hash).apply();
-    }
-
     private List<String> categoryNames(Recipe recipe) {
         Set<String> unique = new LinkedHashSet<>();
         if (recipe.getCategories() != null) {
@@ -735,10 +547,8 @@ public class BrassicaSyncService {
         return data;
     }
 
-    private String syncHash(Recipe recipe) throws Exception {
-        // RecipeImageService komprimiert Bilder beim lokalen Speichern. Deshalb
-        // darf der rohe Bild-Bytehash nicht Teil der Konflikterkennung sein.
-        return contentHash(recipe);
+    public String syncHash(Recipe recipe) throws Exception {
+        return combinedHash(contentHash(recipe),imageHash(recipe));
     }
 
     private String contentHash(Recipe recipe) throws Exception {
@@ -750,7 +560,7 @@ public class BrassicaSyncService {
         writeUtf8(out, "brassica-sync-v3");
         out.write(0);
 
-        for (String field : List.of(
+        for (String field : java.util.Arrays.asList(
                 "title",
                 "description",
                 "directions",
@@ -828,16 +638,15 @@ public class BrassicaSyncService {
         }
 
         File file = imageService.findImage(recipe.getImageName());
-        if (!file.exists()) {
-            return null;
+        if (!file.isFile() || !file.canRead()) {
+            throw new IOException("Bild fehlt oder ist nicht lesbar: " + recipe.getTitle());
         }
 
         return sha256(java.nio.file.Files.readAllBytes(file.toPath()));
     }
 
     private String combinedHash(String contentHash, String imageHash) {
-        // Kompatibler Fallback für Manifeste ohne syncHash.
-        return safe(contentHash);
+        return sha256Unchecked(contentHash + ":" + safe(imageHash));
     }
 
     private String sha256(byte[] value) throws Exception {
@@ -884,12 +693,4 @@ public class BrassicaSyncService {
         return "null".equals(string) ? null : string;
     }
 
-    private static class RemoteItem {
-        String uuid;
-        String title;
-        String contentHash;
-        String imageHash;
-        String syncHash;
-        List<String> categories = new ArrayList<>();
-    }
 }

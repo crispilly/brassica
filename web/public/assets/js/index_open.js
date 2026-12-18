@@ -183,15 +183,8 @@ async function importSelectedRecipes(token) {
 	}
 
 	try {
-		const res = await fetch(`${API_BASE}/collections_import.php`, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				'Accept': 'application/json'
-			},
-			body: JSON.stringify({ token, ids })
-		});
-
+		const res = await importSharedRecipes(API_BASE + "/collections_import.php", { token, ids });
+		if (!res) return;
 		if (res.status === 401) {
 			alert(iomsg('login_required_import', 'Bitte melde Dich an, um Rezepte zu übernehmen.'));
 			return;
@@ -208,7 +201,8 @@ async function importSelectedRecipes(token) {
 			return;
 		}
 
-		const template = iomsg(
+		if (data.duplicates) alert('Diese Version ist bereits vorhanden. Übersprungen: ' + data.duplicates);
+        const template = iomsg(
 			'import_result',
 			'Import abgeschlossen. Übernommen: {imported}, übersprungen (eigene): {skipped_own}.'
 		);
@@ -329,6 +323,9 @@ function renderCollectionRecipes(data) {
 		}
 
 		body.appendChild(titleEl);
+		const identity = document.createElement('small');
+        identity.textContent = item.identity;
+        body.appendChild(identity);
 		body.appendChild(catEl);
 
 		card.appendChild(selectWrapper);

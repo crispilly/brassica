@@ -61,29 +61,12 @@ $userId = require_login();
 	// Platzhalter anhand der gefilterten IDs neu aufbauen
 	$inPlaceholders = implode(',', array_fill(0, count($ids), '?'));
 
-	$imageBase = realpath(storage_path('images'));
+	$db->beginTransaction();
+    $stmtDel = $db->prepare("DELETE FROM recipes WHERE id IN ($inPlaceholders) AND owner_id=?");
+    $stmtDel->execute([...$ids,$userId]);
+    $db->commit();
 
-
-
-	// Bilddateien löschen (wenn innerhalb von data/images)
-	foreach ($rows as $row) {
-		if (!empty($row['image_path'])) {
-			$fullPath = realpath(__DIR__ . '/../' . $row['image_path']);
-			if ($fullPath !== false && $imageBase !== false && strpos($fullPath, $imageBase) === 0 && is_file($fullPath)) {
-				@unlink($fullPath);
-			}
-		}
-	}
-
-	// Beziehungen löschen
-	$stmtDelRel = $db->prepare("DELETE FROM recipe_categories WHERE recipe_id IN ($inPlaceholders)");
-	$stmtDelRel->execute($ids);
-
-	// Rezepte löschen
-	$stmtDel = $db->prepare("DELETE FROM recipes WHERE id IN ($inPlaceholders)");
-	$stmtDel->execute($ids);
-
-	echo json_encode([
+    echo json_encode([
 		'deleted_ids' => $ids
 	], JSON_UNESCAPED_UNICODE);
 

@@ -110,10 +110,12 @@ public class CreateAndEditRecipeViewModel extends ViewModel {
 
     CompletableFuture<Long> save() {
         recipe.setDirty(false);
-        return CompletableFuture.completedFuture(true)
-                .thenCompose(result -> oldImageName != null? recipeImageService.deleteImage(oldImageName) : CompletableFuture.completedFuture(result))
-                .thenCompose(result -> newImageName != null? recipeImageService.moveImage(newImageName) : CompletableFuture.completedFuture(null))
-                .thenCompose(v -> recipeRepository.insertOrUpdate(recipe));
+        return (newImageName!=null ? recipeImageService.moveImage(newImageName) : CompletableFuture.<Void>completedFuture(null))
+                .thenCompose(v -> recipeRepository.insertOrUpdate(recipe))
+                .thenApply(id -> {
+                    if (oldImageName!=null && !oldImageName.equals(recipe.getImageName())) recipeImageService.deleteImage(oldImageName);
+                    return id;
+                });
     }
 
     void confirmFinishedBySaving() {

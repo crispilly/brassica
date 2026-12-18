@@ -1018,4 +1018,5 @@
     <string name="share_file_action">Als Datei teilen</string>
     <string name="save_file_action">Als Datei speichern</string>
 
+    <string name="share_as_plain_text">Als Text teilen</string>
 </resources>

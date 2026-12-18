@@ -93,7 +93,8 @@ try {
         while (($name = $categoryStmt->fetchColumn()) !== false) {
             $itemCategories[] = ['name' => (string)$name];
         }
-        $items[] = [
+        $items[
+            'identity' => \Brassica\Sync\RecipeState::label($db,(int)$row['id']),] = [
             'id' => (int)$row['id'],
             'title' => (string)$row['title'],
             'image_url' => !empty($row['image_path']) ? '/api/image.php?id=' . (int)$row['id'] : null,

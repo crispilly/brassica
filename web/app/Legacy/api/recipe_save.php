@@ -47,6 +47,7 @@ try {
 
 	$favorite = !empty($data['favorite']) ? 1 : 0;
 
+	$db->beginTransaction();
 	// JSON speichern
 	$sql = 'UPDATE recipes SET
 				title            = :title,
@@ -120,7 +121,9 @@ try {
 		]);
 	}
 
-	echo json_encode(['success' => true, 'id' => $id], JSON_UNESCAPED_UNICODE);
+	\Brassica\Http\SyncController::info($db,(int)$id);
+    $db->commit();
+    echo json_encode(['success' => true, 'id' => $id], JSON_UNESCAPED_UNICODE);
 
 } catch (Throwable $e) {
 	http_response_code(500);

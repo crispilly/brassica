@@ -39,7 +39,7 @@ public class RecipeZipReader {
 
     private static boolean isSupportedImage(String name) {
         String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
-        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp");
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.matches(".*[.](gif|heic|heif|avif)");
     }
 
     public class RecipeZipWriterBuilder {
@@ -68,7 +68,7 @@ public class RecipeZipReader {
                         FileUtils.copy(zis, out);
                         recipe = objectMapper.readValue(new ByteArrayInputStream(out.toByteArray()), Recipe.class);
                     } else if (isSupportedImage(zipEntry.getName())) {
-                        File extractedImage = recipeImageService.createTemporaryImageFileInCache();
+                        File extractedImage = recipeImageService.createTemporaryImageFileInCache(zipEntry.getName());
                         FileUtils.copy(zis, extractedImage);
                         imageName = extractedImage.getName();
                     }

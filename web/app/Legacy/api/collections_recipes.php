@@ -150,7 +150,8 @@ try {
 
 		$ownerId = isset($row['owner_id']) ? (int)$row['owner_id'] : null;
 
-		$items[] = [
+		$items[
+            'identity' => \Brassica\Sync\RecipeState::label($db,(int)$row['id']),] = [
 			'id'         => (int)$row['id'],
 			'title'      => $row['title'],
 			'image_url'  => $row['image_path']

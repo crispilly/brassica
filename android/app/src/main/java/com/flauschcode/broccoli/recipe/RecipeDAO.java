@@ -12,6 +12,7 @@ import java.util.List;
 
 @Dao
 public interface RecipeDAO {
+    @Transaction @Query("SELECT * FROM recipes WHERE recipeId=:id") Recipe byId(long id);
     @Insert long insert(CoreRecipe recipe);
     @Update void update(CoreRecipe recipe);
     @Delete void delete(CoreRecipe recipe);

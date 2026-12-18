@@ -79,6 +79,7 @@ public class RecipeFragment extends Fragment implements AdapterView.OnItemSelect
     @Inject RecipeFileService recipeFileService;
     @Inject ShareRecipeAsFileService shareRecipeAsFileService;
     @Inject BrassicaSyncService syncService;
+    @Inject com.flauschcode.broccoli.sync.SharedRecipeImport sharedImport;
 
     private RecipeViewModel viewModel;
     private MenuItem searchItem;
@@ -248,13 +249,19 @@ public class RecipeFragment extends Fragment implements AdapterView.OnItemSelect
     private void showImportMethodDialog() {
         String[] options = {
                 getString(R.string.import_from_file),
-                getString(R.string.import_from_qr)
+                getString(R.string.import_from_qr), "Brassica-Weblink"
         };
         new AlertDialog.Builder(requireContext())
                 .setTitle(R.string.import_file)
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
                         importLauncher.launch(new String[]{"application/broccoli","application/octet-stream","application/zip"});
+                    } else if (which==2) {
+                        android.widget.EditText address=new android.widget.EditText(requireContext());
+                        address.setHint("https://…/share/…");
+                        new AlertDialog.Builder(requireContext()).setTitle("Brassica-Weblink").setView(address)
+                                .setPositiveButton(android.R.string.ok,(d,n)->importFromQrLink(address.getText().toString().trim()))
+                                .setNegativeButton(android.R.string.cancel,null).show();
                     } else {
                         ScanOptions scanOptions = new ScanOptions();
                         scanOptions.setPrompt(getString(R.string.scan_recipe_qr_prompt));
@@ -362,34 +369,21 @@ public class RecipeFragment extends Fragment implements AdapterView.OnItemSelect
     private void downloadAndImportAll(List<String> urls) {
         if (urls.isEmpty()) return;
 
+        android.app.Activity host=requireActivity();
         CompletableFuture.runAsync(() -> {
-            int imported = 0;
+            int imported=0, duplicates=0;
             try {
-                for (String url : urls) {
-                    HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-                    connection.setConnectTimeout(15000);
-                    connection.setReadTimeout(30000);
-                    if (connection.getResponseCode() != 200) {
-                        throw new IllegalStateException("HTTP " + connection.getResponseCode());
-                    }
-
-                    File target = File.createTempFile("brassica_qr_", ".broccoli", requireContext().getCacheDir());
-                    try (InputStream in = connection.getInputStream();
-                         FileOutputStream out = new FileOutputStream(target)) {
-                        in.transferTo(out);
-                    }
-
-                    RecipeFileService.ImportResult result = recipeFileService.importFrom(Uri.fromFile(target)).get();
-                    imported += result.count;
-                    target.delete();
+                for (String url:urls) {
+                    int result=sharedImport.load(host,url);
+                    if (result<0) duplicates++;
+                    else imported+=result;
                 }
-
-                int count = imported;
-                requireActivity().runOnUiThread(() ->
-                        Toast.makeText(requireContext(), getString(R.string.import_success, count), Toast.LENGTH_LONG).show());
+                String message=host.getString(R.string.import_success,imported);
+                if (duplicates>0) message+="\nDiese Version ist bereits vorhanden. Übersprungen: "+duplicates;
+                String result=message;
+                if (imported+duplicates>0) host.runOnUiThread(() -> Toast.makeText(host,result,Toast.LENGTH_LONG).show());
             } catch (Exception e) {
-                requireActivity().runOnUiThread(() ->
-                        Toast.makeText(requireContext(), R.string.qr_import_failed, Toast.LENGTH_LONG).show());
+                host.runOnUiThread(() -> Toast.makeText(host,R.string.qr_import_failed,Toast.LENGTH_LONG).show());
             }
         });
     }

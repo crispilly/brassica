@@ -105,10 +105,10 @@ public class RestoreService {
         for (Recipe recipe : recipes) {
             List<Category> retainedCategories = categoryRepository.retainExisting(recipe.getCategories()).get();
             recipe.setCategories(retainedCategories);
-            recipeRepository.insertOrUpdate(recipe);
             if (!"".equals(recipe.getImageName())) {
-                recipeImageService.moveImage(recipe.getImageName());
+                recipeImageService.moveImage(recipe.getImageName()).get();
             }
+            recipeRepository.insertOrUpdate(recipe).get();
         }
     }
 

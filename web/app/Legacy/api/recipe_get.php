@@ -98,6 +98,7 @@ try {
 	}
 
 	echo json_encode([
+            'identity' => \Brassica\Sync\RecipeState::label($db,(int)$row['id']),
 		'id'               => (int)$row['id'],
 		'owner_id'         => isset($row['owner_id']) ? (int)$row['owner_id'] : null,
 		'is_owner'         => ($currentUserId !== null && isset($row['owner_id']) && (int)$row['owner_id'] === $currentUserId),

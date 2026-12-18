@@ -87,8 +87,8 @@ public class RecipeFileService {
             for (Category category : missing) categoryRepository.insertOrUpdate(category).get();
             recipe.setCategories(categoryRepository.retainExisting(requested).get());
 
-            recipeRepository.insertOrUpdate(recipe).get();
             if (recipe.getImageName() != null && !recipe.getImageName().isEmpty()) imageService.moveImage(recipe.getImageName()).get();
+            recipeRepository.insertOrUpdate(recipe).get();
             return 1;
         }
     }

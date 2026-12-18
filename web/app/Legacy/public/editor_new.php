@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/../lib/broccoli_export.php';
 
 require_once __DIR__ . '/session_bootstrap_page.php';
 $userId = require_login_page();
@@ -84,17 +85,8 @@ function send_broccoli_download(array $data, string $title, ?string $imagePathRe
 
 	$baseName = make_slug($title);
 	$jsonName = $baseName . '.json';
-	$zip->addFromString($jsonName, $json);
-
-	// Bild einfügen, falls vorhanden
-	if ($imagePathRel) {
-		$fullPath = realpath(__DIR__ . '/../' . $imagePathRel);
-		if ($fullPath !== false && is_file($fullPath)) {
-			$zip->addFile($fullPath, basename($imagePathRel));
-		}
-	}
-
-	$zip->close();
+	write_broccoli($zip,$jsonName,$data,$imagePathRel ? legacy_image_file($imagePathRel) : null);
+    $zip->close();
 
 	$downloadName = $baseName . '.broccoli';
 

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/../lib/broccoli_export.php';
 
 // einfache Fehleranzeige für Entwicklung
 error_reporting(E_ALL);
@@ -61,13 +62,8 @@ function send_broccoli_download(array $data, string $title, ?string $imagePathRe
 
 	// JSON in ZIP legen
 	$jsonName = $baseName . '.json';
-	$zip->addFromString($jsonName, $json);
-
-	if ($imageFullPath !== null && $imageBasename !== null) {
-		$zip->addFile($imageFullPath, $imageBasename);
-	}
-
-	$zip->close();
+	write_broccoli($zip,$jsonName,$data,$imageFullPath,($_SERVER['HTTP_X_BRASSICA_ORIGINAL'] ?? '') === '1');
+    $zip->close();
 
 	$downloadName = $baseName . '.broccoli';
 	$safeName = str_replace(['"', '\\'], ['_', '_'], $downloadName);
@@ -140,7 +136,7 @@ try {
 /**
  * Hilfsfunktion: aktuelle Felder aus JSON bzw. DB für Formular befüllen
  */
-function get_field(array $json, array $row, string $jsonKey, string $dbKey = null): string {
+function get_field(array $json, array $row, string $jsonKey, ?string $dbKey = null): string {
 	// JSON-Feld bevorzugen
 	if (array_key_exists($jsonKey, $json) && $json[$jsonKey] !== null) {
 		return (string)$json[$jsonKey];
@@ -180,10 +176,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
  
  	// Bild löschen, falls gewünscht
  	if ($deleteImage && $newImagePath) {
- 		$fullPath = legacy_image_file((string)$newImagePath);
- 		if (is_file($fullPath)) {
- 			@unlink($fullPath);
- 		}
  		$newImagePath = null;
  	}
 
@@ -259,6 +251,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 		$jsonEncoded = json_encode($data, JSON_UNESCAPED_UNICODE);
 
 		// DB-Update
+		$db->beginTransaction();
 		$sql = 'UPDATE recipes SET
 					title            = :title,
 					description      = :description,
@@ -327,7 +320,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 			]);
 		}
 
-		// nach erfolgreichem Speichern zurück zur Ansicht
+		\Brassica\Http\SyncController::info($db, $id);
+        $db->commit();
+        // nach erfolgreichem Speichern zurück zur Ansicht
 		header('Location: view.php?id=' . $id);
 		exit;
 	}
@@ -401,7 +396,13 @@ if (isset($_GET['download']) && $_GET['download'] === '1') {
 	$imagePathRel = $currentImagePath ?: null;
 	$downloadTitle = $title !== '' ? $title : t('editor.download_title_fallback', 'Rezept');
 
-	send_broccoli_download($data, $downloadTitle, $imagePathRel);
+    $info = \Brassica\Http\SyncController::describe($db, $row);
+    header('X-Brassica-Origin: '.\Brassica\Sync\RecipeState::instance($db).':'.$info['uuid']);
+    header('X-Brassica-Id: '.$id);
+    header('X-Brassica-Version: '.$info['revision']);
+    header('Cache-Control: no-store');
+    $data = \Brassica\Http\SyncController::exportData($row,$info['categories']);
+    send_broccoli_download($data, $downloadTitle, $imagePathRel);
 }
 
 // Sprachumschalter: aktuelle GET-Parameter ohne "lang" als Basis übernehmen

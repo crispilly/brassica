@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/../lib/broccoli_export.php';
 
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/session_bootstrap.php';
@@ -192,13 +193,8 @@ try {
  		}
  
  		$jsonName = $slug . '.json';
- 		$zip->addFromString($jsonName, json_encode($data, JSON_UNESCAPED_UNICODE));
- 
- 		if ($imageFullPath !== null && $imageBasename !== null && is_file($imageFullPath)) {
- 			$zip->addFile($imageFullPath, $imageBasename);
- 		}
- 
- 		$zip->close();
+        write_broccoli($zip,$jsonName,$data,$imageFullPath);
+$zip->close();
  		$downloadName = make_slug($firstTitle) . '.broccoli';
  
  	} else {
@@ -271,12 +267,7 @@ if ($innerZip->open($innerTmp, ZipArchive::OVERWRITE) !== true) {
 }
 
 $jsonName = $slug . '.json';
-$innerZip->addFromString($jsonName, json_encode($data, JSON_UNESCAPED_UNICODE));
-
-if ($imageFullPath !== null && $imageBasename !== null && is_file($imageFullPath)) {
-    $innerZip->addFile($imageFullPath, $imageBasename);
-}
-
+write_broccoli($innerZip,$jsonName,$data,$imageFullPath);
 $innerZip->close();
 
 $outerName = $id . '_' . $slug . '.broccoli';

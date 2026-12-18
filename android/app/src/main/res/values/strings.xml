@@ -1256,4 +1256,5 @@
     <string name="share_file_action">Share as file</string>
     <string name="save_file_action">Save as file</string>
 
+    <string name="share_as_plain_text">Share as text</string>
 </resources>

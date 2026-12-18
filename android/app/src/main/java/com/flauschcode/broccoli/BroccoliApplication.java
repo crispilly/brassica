@@ -25,6 +25,8 @@ import dagger.android.HasAndroidInjector;
 
 public class BroccoliApplication extends Application implements HasAndroidInjector {
 
+    @Inject public com.flauschcode.broccoli.sync.SyncStore syncStore;
+
     @Inject
     DispatchingAndroidInjector<Object> dispatchingAndroidInjector;
 

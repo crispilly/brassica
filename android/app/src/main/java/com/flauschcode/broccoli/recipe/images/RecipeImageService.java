@@ -48,10 +48,8 @@ public class RecipeImageService {
             File temporaryImage = getTemporaryImage(imageName);
 
             try {
-                File compressedTemporaryFile = compressor.compressToFile(temporaryImage);
-                FileUtils.copy(compressedTemporaryFile, savedImage);
+                java.nio.file.Files.copy(temporaryImage.toPath(), savedImage.toPath());
                 temporaryImage.delete();
-                compressedTemporaryFile.delete();
             } catch (IOException e) {
                 throw new CompletionException(e);
             }
@@ -61,9 +59,11 @@ public class RecipeImageService {
     public CompletableFuture<String> copyImage(Uri pickedImage) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                InputStream inputStream = application.getContentResolver().openInputStream(pickedImage);
-                File temporaryFile = createTemporaryImageFileInCache();
-                FileUtils.copy(inputStream, temporaryFile);
+                String type=application.getContentResolver().getType(pickedImage);
+                File temporaryFile=createTemporaryImageFileInCache(type==null ? pickedImage.getLastPathSegment() : type);
+                try (InputStream inputStream = application.getContentResolver().openInputStream(pickedImage)) {
+                    FileUtils.copy(inputStream, temporaryFile);
+                }
                 return temporaryFile.getName();
             } catch (IOException e) {
                 throw new CompletionException(e);
@@ -98,8 +98,8 @@ public class RecipeImageService {
             throw new IOException("The URL " + imageURL + " does not point to an image (Content-Type: " + contentType + ").");
         }
 
-        File tempFile = createTemporaryImageFileInCache();
-        FileUtils.copy(imageURL.openStream(), tempFile);
+        File tempFile = createTemporaryImageFileInCache(contentType);
+        try (InputStream stream=urlConnection.getInputStream()) { FileUtils.copy(stream,tempFile); }
         return tempFile.getName();
     }
 
@@ -114,10 +114,19 @@ public class RecipeImageService {
     }
 
     public File createTemporaryImageFileInCache() throws IOException {
+        return createTemporaryImageFileInCache(".jpg");
+    }
+
+    public File createTemporaryImageFileInCache(String name) throws IOException {
+        String lower=name==null ? "" : name.toLowerCase(Locale.ROOT);
+        String suffix=".jpg";
+        for (String ext:new String[]{"png","webp","gif","heic","heif","avif"}) {
+            if (lower.endsWith("."+ext) || lower.equals("image/"+ext)) suffix="."+ext;
+        }
         String timeStamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         String imageFileName = "JPEG_" + timeStamp + "_";
         File cacheDirectory = getCacheDirectory();
-        return File.createTempFile(imageFileName, ".jpg", cacheDirectory);
+        return File.createTempFile(imageFileName, suffix, cacheDirectory);
     }
 
     private File getSavedImage(String imageName) {
